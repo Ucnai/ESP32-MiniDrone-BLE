@@ -1,0 +1,27 @@
+# Android Studio
+.idea/
+*.iml
+local.properties
+
+# Gradle
+.gradle/
+.kotlin/
+build/
+
+# Android generated files
+*.apk
+*.aab
+
+# Arduino generated files
+*.bin
+*.elf
+*.hex
+
+# Credentials
+*.jks
+*.keystore
+.env
+
+# Windows
+Thumbs.db
+Desktop.ini
