@@ -7,6 +7,8 @@ import android.bluetooth.le.*;
 import android.content.*;
 import android.content.pm.PackageManager;
 import android.graphics.*;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.os.*;
 import android.view.*;
 import android.widget.*;
@@ -23,12 +25,15 @@ public class MainActivity extends Activity {
     BluetoothLeScanner scanner;
     BluetoothGatt gatt;
     BluetoothGattCharacteristic control;
-    boolean scanning, ready, busy, demo = true, armed, imuOK, foreground;
+    boolean scanning, ready, busy, demo = true, armed, imuOK, foreground, startRequested;
     String pending = "", link = "DEMO — fără dronă";
     int pitch, roll, direction, speed = 30, actualPitch, actualRoll;
     float throttle;
     long writeStarted, lastStatus, scanGeneration;
-    TextView connection, telemetry, speedLabel, stateLabel;
+    TextView speedLabel;
+    View connectionIndicator;
+    final GradientDrawable connectionBackground = new GradientDrawable();
+    final GradientDrawable startBackground = new GradientDrawable();
     Button armButton, connectButton;
     ProgressBar bar;
     Stick stick, lever;
@@ -73,73 +78,112 @@ public class MainActivity extends Activity {
         setContentView(root);
         LinearLayout header = new LinearLayout(this);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title = text("DRONE / BLE", 23);
-        title.setTypeface(null, Typeface.BOLD);
-        header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
-        connection = text(link, 13);
-        header.addView(connection);
+        LinearLayout connectionControls = new LinearLayout(this);
+        connectionControls.setGravity(Gravity.CENTER_VERTICAL);
+        header.addView(connectionControls, new LinearLayout.LayoutParams(0, -1, 1));
+        connectionIndicator = new View(this);
+        connectionBackground.setShape(GradientDrawable.OVAL);
+        connectionIndicator.setBackground(connectionBackground);
+        LinearLayout.LayoutParams indicatorParams = new LinearLayout.LayoutParams(dp(10), dp(10));
+        indicatorParams.setMarginEnd(dp(6));
+        connectionControls.addView(connectionIndicator, indicatorParams);
         connectButton = button("CONECTARE", () -> {
             if (gatt != null || scanning) disconnect("Deconectat");
             else connect();
         });
-        header.addView(connectButton);
-        header.addView(button("DEMO", () -> {
+        connectButton.setTextSize(12);
+        connectButton.setMinWidth(0);
+        connectButton.setMinimumWidth(0);
+        connectButton.setPadding(dp(8), 0, dp(8), 0);
+        connectionControls.addView(connectButton);
+        Button demoButton = button("DEMO", () -> {
             disconnect("DEMO — fără dronă");
             demo = true;
             refresh();
-        }));
-        root.addView(header);
+        });
+        demoButton.setTextSize(12);
+        demoButton.setMinWidth(0);
+        demoButton.setMinimumWidth(0);
+        demoButton.setPadding(dp(8), 0, dp(8), 0);
+        connectionControls.addView(demoButton);
+        armButton = button("START", () -> {
+            if (armed || startRequested) {
+                stop();
+            } else if ((demo || (ready && imuOK)) && !pending.equals("X")) {
+                neutral();
+                throttle = 0;
+                if (demo) {
+                    armed = true;
+                } else {
+                    startRequested = true;
+                    pending = "A";
+                }
+                refresh();
+            }
+        });
+        armButton.setTextColor(Color.WHITE);
+        armButton.setTextSize(15);
+        armButton.setPadding(0, 0, 0, 0);
+        startBackground.setCornerRadius(dp(12));
+        armButton.setBackground(new RippleDrawable(
+                android.content.res.ColorStateList.valueOf(0x33FFFFFF), startBackground, null));
+        header.addView(armButton, new LinearLayout.LayoutParams(dp(112), dp(48)));
+        LinearLayout settingsControls = new LinearLayout(this);
+        settingsControls.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        header.addView(settingsControls, new LinearLayout.LayoutParams(0, -1, 1));
+        ImageButton settingsButton = new ImageButton(this);
+        settingsButton.setImageResource(android.R.drawable.ic_menu_preferences);
+        settingsButton.setImageTintList(android.content.res.ColorStateList.valueOf(Color.WHITE));
+        settingsButton.setBackgroundColor(Color.TRANSPARENT);
+        settingsButton.setContentDescription("Setări");
+        settingsControls.addView(settingsButton, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        root.addView(header, new LinearLayout.LayoutParams(-1, dp(56)));
         LinearLayout middle = new LinearLayout(this);
         middle.setGravity(Gravity.CENTER_VERTICAL);
         root.addView(middle, new LinearLayout.LayoutParams(-1, 0, 1));
         LinearLayout left = vertical();
         left.setGravity(Gravity.CENTER);
         middle.addView(left, new LinearLayout.LayoutParams(0, -1, 1));
-        TextView label = text("DIRECȚIE / 8 POZIȚII", 15);
+        TextView label = text("DIRECȚIE", 15);
         left.addView(label);
         stick = new Stick(false);
         left.addView(stick, new LinearLayout.LayoutParams(-1, 0, 1));
         LinearLayout center = vertical();
         center.setGravity(Gravity.CENTER);
         center.setPadding(dp(12), 0, dp(12), 0);
-        middle.addView(center, new LinearLayout.LayoutParams(0, -1, 1));
-        stateLabel = text("DISARMED", 19);
-        center.addView(stateLabel);
-        telemetry = text("Throttle 0 / 220", 17);
-        telemetry.setGravity(Gravity.CENTER);
-        center.addView(telemetry);
+        middle.addView(center, new LinearLayout.LayoutParams(0, -1, .45f));
         bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         bar.setMax(220);
         center.addView(bar, new LinearLayout.LayoutParams(-1, dp(12)));
-        armButton = button("ARM", () -> {
-            if (!armed && (demo || (ready && imuOK))) {
-                neutral();
-                throttle = 0;
-                if (demo) armed = true;
-                else pending = "A";
-                refresh();
-            }
-        });
-        center.addView(armButton, new LinearLayout.LayoutParams(-1, -2));
-        Button stop = button("STOP", () -> stop());
-        stop.setBackgroundTintList(android.content.res.ColorStateList.valueOf(Color.rgb(185, 28, 28)));
-        stop.setTextColor(Color.WHITE);
-        center.addView(stop, new LinearLayout.LayoutParams(-1, dp(62)));
         LinearLayout right = vertical();
         right.setGravity(Gravity.CENTER);
         middle.addView(right, new LinearLayout.LayoutParams(0, -1, 1));
-        right.addView(text("THROTTLE / MANETĂ", 15));
+        right.addView(text("THROTTLE", 15));
         lever = new Stick(true);
         right.addView(lever, new LinearLayout.LayoutParams(-1, 0, 1));
-        speedLabel = text("Viteză throttle: 30 PWM/s", 14);
-        root.addView(speedLabel);
+        LinearLayout settingsPanel = vertical();
+        settingsPanel.setVisibility(View.GONE);
+        settingsPanel.setPadding(dp(12), dp(8), dp(12), 0);
+        settingsPanel.setBackgroundColor(panel);
+        root.addView(settingsPanel);
+        settingsButton.setOnClickListener(v -> {
+            stick.release();
+            lever.release();
+            boolean show = settingsPanel.getVisibility() != View.VISIBLE;
+            settingsPanel.setVisibility(show ? View.VISIBLE : View.GONE);
+            settingsButton.setContentDescription(show ? "Închide setările" : "Setări");
+            settingsButton.setSelected(show);
+        });
+        speedLabel = text("Viteza de schimbare a throttle-ului: " + speed + " PWM/s", 14);
+        settingsPanel.addView(speedLabel);
         SeekBar seek = new SeekBar(this);
         seek.setMax(95);
-        seek.setProgress(25);
+        seek.setProgress(speed - 5);
+        seek.setContentDescription("Viteza de schimbare a throttle-ului");
         seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             public void onProgressChanged(SeekBar s, int p, boolean u) {
                 speed = p + 5;
-                speedLabel.setText("Viteză throttle: " + speed + " PWM/s");
+                speedLabel.setText("Viteza de schimbare a throttle-ului: " + speed + " PWM/s");
             }
 
             public void onStartTrackingTouch(SeekBar s) {
@@ -148,7 +192,7 @@ public class MainActivity extends Activity {
             public void onStopTrackingTouch(SeekBar s) {
             }
         });
-        root.addView(seek);
+        settingsPanel.addView(seek, new LinearLayout.LayoutParams(-1, dp(48)));
         refresh();
     }
 
@@ -163,6 +207,7 @@ public class MainActivity extends Activity {
     void stop() {
         neutral();
         armed = false;
+        startRequested = false;
         throttle = 0;
         pending = demo ? "" : "X";
         refresh();
@@ -170,13 +215,17 @@ public class MainActivity extends Activity {
     }
 
     void refresh() {
-        connection.setText(link);
-        stateLabel.setText(armed ? "ARMED" : "DISARMED");
-        stateLabel.setTextColor(armed ? Color.GREEN : Color.LTGRAY);
-        telemetry.setText("Throttle " + (int) throttle + " / 220\nPitch " + (demo ? pitch : actualPitch) + "°   Roll " + (demo ? roll : actualRoll) + "°");
+        connectionBackground.setColor(demo ? accent : ready && imuOK ? Color.GREEN : scanning || gatt != null ? Color.YELLOW : Color.GRAY);
+        connectionIndicator.setContentDescription(link);
         bar.setProgress((int) throttle);
-        armButton.setEnabled(!armed && (demo || (ready && imuOK)) && !pending.equals("A"));
+        bar.setContentDescription("Throttle " + (int) throttle + " din 220");
+        boolean canStop = armed || startRequested;
+        armButton.setText(canStop ? "STOP" : "START");
+        armButton.setEnabled(canStop || ((demo || (ready && imuOK)) && !pending.equals("X")));
+        startBackground.setColor(canStop ? Color.rgb(185, 28, 28) : Color.rgb(21, 128, 61));
+        armButton.setAlpha(armButton.isEnabled() ? 1f : .4f);
         connectButton.setText(gatt != null || scanning ? "DECONECTARE" : "CONECTARE");
+        connectButton.setContentDescription(connectButton.getText() + ". " + link);
     }
 
     final Runnable tick = new Runnable() {
@@ -295,7 +344,7 @@ public class MainActivity extends Activity {
         endScan();
         BluetoothGatt old = gatt;
         gatt = null;
-        ready = busy = armed = imuOK = false;
+        ready = busy = armed = imuOK = startRequested = false;
         control = null;
         pending = "";
         neutral();
@@ -406,6 +455,7 @@ public class MainActivity extends Activity {
                 lastStatus = SystemClock.elapsedRealtime();
                 if (!pending.equals("X")) {
                     armed = nextArmed;
+                    if (armed) startRequested = false;
                     throttle = nextThrottle;
                 }
                 if (!armed && !pending.equals("A")) neutral();
