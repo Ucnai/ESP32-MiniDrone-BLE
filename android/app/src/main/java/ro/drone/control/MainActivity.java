@@ -2,6 +2,7 @@ package ro.drone.control;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.bluetooth.*;
 import android.bluetooth.le.*;
 import android.content.*;
@@ -17,6 +18,9 @@ import java.nio.charset.StandardCharsets;
 import java.util.*;
 
 public class MainActivity extends Activity {
+    static final int REQUEST_BLUETOOTH_PERMISSIONS = 1;
+    static final int REQUEST_ENABLE_BLUETOOTH = 2;
+    static final String LOG_TAG = "DroneBLE";
     static final UUID SERVICE = UUID.fromString("b7c9f5a1-6d2e-4f8b-9a13-2c4d5e6f7081");
     static final UUID CONTROL = UUID.fromString("d3a8c2f0-91b4-4e6a-8f25-7c9d1e0a4b63");
     static final UUID STATUS = UUID.fromString("d3a8c2f0-91b4-4e6a-8f25-7c9d1e0a4b64");
@@ -26,6 +30,9 @@ public class MainActivity extends Activity {
     BluetoothGatt gatt;
     BluetoothGattCharacteristic control;
     boolean scanning, ready, busy, demo = true, armed, imuOK, foreground, startRequested;
+    boolean connectionRequested, permissionRequestPending, bluetoothRequestPending;
+    boolean connectionMessagePending, permissionExplanationPending;
+    Toast connectionToast;
     String pending = "", link = "DEMO — fără dronă";
     int pitch, roll, direction, speed = 30, actualPitch, actualRoll;
     float throttle;
@@ -84,11 +91,12 @@ public class MainActivity extends Activity {
         connectionIndicator = new View(this);
         connectionBackground.setShape(GradientDrawable.OVAL);
         connectionIndicator.setBackground(connectionBackground);
+        connectionIndicator.setOnClickListener(v -> showConnectionStatus(link));
         LinearLayout.LayoutParams indicatorParams = new LinearLayout.LayoutParams(dp(10), dp(10));
         indicatorParams.setMarginEnd(dp(6));
         connectionControls.addView(connectionIndicator, indicatorParams);
         connectButton = button("CONECTARE", () -> {
-            if (gatt != null || scanning) disconnect("Deconectat");
+            if (connectionRequested || gatt != null || scanning) disconnect("Deconectat");
             else connect();
         });
         connectButton.setTextSize(12);
@@ -224,8 +232,20 @@ public class MainActivity extends Activity {
         armButton.setEnabled(canStop || ((demo || (ready && imuOK)) && !pending.equals("X")));
         startBackground.setColor(canStop ? Color.rgb(185, 28, 28) : Color.rgb(21, 128, 61));
         armButton.setAlpha(armButton.isEnabled() ? 1f : .4f);
-        connectButton.setText(gatt != null || scanning ? "DECONECTARE" : "CONECTARE");
+        connectButton.setText(gatt != null || scanning ? "DECONECTARE" : connectionRequested ? "ANULARE" : "CONECTARE");
         connectButton.setContentDescription(connectButton.getText() + ". " + link);
+    }
+
+    void showConnectionStatus(String message) {
+        link = message;
+        connectionMessagePending = !foreground;
+        android.util.Log.i(LOG_TAG, message);
+        refresh();
+        if (foreground) {
+            if (connectionToast != null) connectionToast.cancel();
+            connectionToast = Toast.makeText(this, message, Toast.LENGTH_LONG);
+            connectionToast.show();
+        }
     }
 
     final Runnable tick = new Runnable() {
@@ -249,6 +269,9 @@ public class MainActivity extends Activity {
         foreground = true;
         handler.removeCallbacks(tick);
         handler.post(tick);
+        if (connectionMessagePending) showConnectionStatus(link);
+        if (permissionExplanationPending) showPermissionExplanation();
+        continueConnection();
     }
 
     @Override
@@ -256,7 +279,8 @@ public class MainActivity extends Activity {
         foreground = false;
         handler.removeCallbacks(tick);
         stop();
-        if (!demo) disconnect("Aplicație în fundal");
+        boolean waitingForSystemDialog = connectionRequested && (permissionRequestPending || bluetoothRequestPending);
+        if (!demo && !waitingForSystemDialog) disconnect("Aplicație în fundal");
         super.onPause();
     }
 
@@ -265,44 +289,102 @@ public class MainActivity extends Activity {
     }
 
     void connect() {
+        stop();
+        demo = false;
+        connectionRequested = true;
+        continueConnection();
+    }
+
+    void continueConnection() {
+        if (!connectionRequested || !foreground || permissionRequestPending || bluetoothRequestPending) return;
+        if (!getPackageManager().hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE)) {
+            disconnect("Acest dispozitiv nu suportă Bluetooth LE");
+            return;
+        }
         if (!permission()) {
-            requestPermissions(new String[]{Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT}, 1);
+            permissionRequestPending = true;
+            showConnectionStatus("Permite accesul la dispozitivele din apropiere pentru conectare BLE");
+            requestPermissions(new String[]{Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT}, REQUEST_BLUETOOTH_PERMISSIONS);
             return;
         }
         BluetoothManager manager = getSystemService(BluetoothManager.class);
-        BluetoothAdapter adapter = manager.getAdapter();
-        if (adapter == null || !adapter.isEnabled()) {
-            link = "Activează Bluetooth";
-            refresh();
+        BluetoothAdapter adapter = manager == null ? null : manager.getAdapter();
+        if (adapter == null) {
+            disconnect("Bluetooth indisponibil pe acest dispozitiv");
             return;
         }
-        stop();
-        demo = false;
-        link = "Caut AACIT_DRONE…";
-        scanner = adapter.getBluetoothLeScanner();
+        try {
+            if (!adapter.isEnabled()) {
+                bluetoothRequestPending = true;
+                showConnectionStatus("Activează Bluetooth pentru conectare");
+                startActivityForResult(new Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE), REQUEST_ENABLE_BLUETOOTH);
+                return;
+            }
+            scanner = adapter.getBluetoothLeScanner();
+        } catch (Exception e) {
+            bluetoothRequestPending = false;
+            android.util.Log.w(LOG_TAG, "Bluetooth setup failed", e);
+            disconnect("Nu se poate activa Bluetooth. Verifică permisiunile aplicației.");
+            return;
+        }
         if (scanner == null) {
-            link = "Scanare indisponibilă";
-            refresh();
+            disconnect("Scanare BLE indisponibilă. Reîncearcă după activarea Bluetooth.");
             return;
         }
+        connectionRequested = false;
         scanning = true;
         long generation = ++scanGeneration;
         try {
             scanner.startScan(Collections.singletonList(new ScanFilter.Builder().setServiceUuid(new ParcelUuid(SERVICE)).build()), new ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(), scanCB);
         } catch (Exception e) {
+            android.util.Log.w(LOG_TAG, "BLE scan failed", e);
             disconnect("Eroare scanare");
             return;
         }
         handler.postDelayed(() -> {
-            if (scanning && scanGeneration == generation) disconnect("ESP32 negăsit");
+            if (scanning && scanGeneration == generation) disconnect("AACIT_DRONE nu a fost găsită. Verifică alimentarea și firmware-ul BLE.");
         }, 10000);
-        refresh();
+        showConnectionStatus("Caut AACIT_DRONE…");
     }
 
     @Override
     public void onRequestPermissionsResult(int r, String[] p, int[] g) {
         super.onRequestPermissionsResult(r, p, g);
-        if (r == 1 && permission()) connect();
+        if (r != REQUEST_BLUETOOTH_PERMISSIONS) return;
+        permissionRequestPending = false;
+        if (!connectionRequested) return;
+        if (permission()) {
+            continueConnection();
+        } else {
+            disconnect("Permisiune BLE refuzată. Activează „Dispozitive din apropiere” în setările aplicației.");
+            permissionExplanationPending = true;
+            if (foreground) showPermissionExplanation();
+        }
+    }
+
+    void showPermissionExplanation() {
+        permissionExplanationPending = false;
+        new AlertDialog.Builder(this)
+                .setTitle("Permisiune Bluetooth necesară")
+                .setMessage("Pentru conectarea la dronă, permite accesul la dispozitivele din apropiere. Apoi apasă din nou CONECTARE.")
+                .setPositiveButton("Setări", (dialog, which) -> startActivity(new Intent(
+                        android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        android.net.Uri.parse("package:" + getPackageName()))))
+                .setNegativeButton("Închide", null)
+                .show();
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQUEST_ENABLE_BLUETOOTH) return;
+        bluetoothRequestPending = false;
+        if (!connectionRequested) return;
+        if (resultCode == RESULT_OK) {
+            continueConnection();
+        } else {
+            disconnect("Bluetooth a rămas oprit. Apasă CONECTARE pentru a reîncerca.");
+        }
     }
 
     void endScan() {
@@ -320,9 +402,13 @@ public class MainActivity extends Activity {
             handler.post(() -> {
                 if (!scanning) return;
                 endScan();
-                link = "Conectare BLE…";
+                showConnectionStatus("Dronă găsită. Conectare BLE…");
                 try {
                     gatt = result.getDevice().connectGatt(MainActivity.this, false, callback, BluetoothDevice.TRANSPORT_LE);
+                    if (gatt == null) {
+                        disconnect("Nu s-a putut iniția conexiunea BLE. Reîncearcă.");
+                        return;
+                    }
                     BluetoothGatt attempt = gatt;
                     handler.postDelayed(() -> {
                         if (gatt == attempt && !ready) disconnect("Conectare expirată");
@@ -336,11 +422,14 @@ public class MainActivity extends Activity {
 
         @Override
         public void onScanFailed(int code) {
-            handler.post(() -> disconnect("Scanare eșuată: " + code));
+            handler.post(() -> {
+                if (scanning) disconnect("Scanare BLE eșuată (cod " + code + "). Reîncearcă.");
+            });
         }
     };
 
     void disconnect(String message) {
+        connectionRequested = false;
         endScan();
         BluetoothGatt old = gatt;
         gatt = null;
@@ -354,8 +443,7 @@ public class MainActivity extends Activity {
             old.close();
         } catch (Exception ignored) {
         }
-        link = message;
-        refresh();
+        showConnectionStatus(message);
     }
 
     final BluetoothGattCallback callback = new BluetoothGattCallback() {
@@ -365,7 +453,7 @@ public class MainActivity extends Activity {
                 if (g != gatt) return;
                 if (status == 0 && newState == BluetoothProfile.STATE_CONNECTED) {
                     if (!g.discoverServices()) disconnect("Discovery eșuat");
-                } else disconnect("BLE deconectat");
+                } else disconnect("BLE deconectat (cod " + status + ")");
             });
         }
 
@@ -410,9 +498,8 @@ public class MainActivity extends Activity {
                 }
                 ready = true;
                 lastStatus = SystemClock.elapsedRealtime();
-                link = "BLE conectat";
                 pending = "X";
-                refresh();
+                showConnectionStatus("BLE conectat. Aștept telemetria dronei.");
             });
         }
 
@@ -459,8 +546,9 @@ public class MainActivity extends Activity {
                     throttle = nextThrottle;
                 }
                 if (!armed && !pending.equals("A")) neutral();
-                link = imuOK ? "BLE conectat" : "BLE / MPU indisponibil";
-                refresh();
+                String nextLink = imuOK ? "BLE conectat" : "BLE conectat / MPU6050 indisponibil. START blocat.";
+                if (!nextLink.equals(link)) showConnectionStatus(nextLink);
+                else refresh();
             } catch (Exception ignored) {
             }
         });
