@@ -47,10 +47,10 @@ unsigned long lastLoopTime = 0;
 
 // ================= MOTOR CONFIGURATION =================
 
-const int MOTOR_FL_PIN = 19;
-const int MOTOR_FR_PIN = 17;
-const int MOTOR_BL_PIN = 23;
-const int MOTOR_BR_PIN = 15;
+const int MOTOR_FL_PIN = 15;
+const int MOTOR_FR_PIN = 23;
+const int MOTOR_BL_PIN = 17;
+const int MOTOR_BR_PIN = 19;
 
 const int MOTOR_FL_CH = 0;
 const int MOTOR_FR_CH = 1;
@@ -355,8 +355,8 @@ void calibrateMPU() {
     delay(2);
   }
 
-  gyroRollOffset = gyroXSum / (float)samples;
-  gyroPitchOffset = gyroYSum / (float)samples;
+  gyroRollOffset = gyroYSum / (float)samples;
+  gyroPitchOffset = -gyroXSum / (float)samples;
   gyroYawOffset = gyroZSum / (float)samples;
 
   int16_t ax, ay, az;
@@ -364,8 +364,8 @@ void calibrateMPU() {
 
   mpu.getMotion6(&ax, &ay, &az, &gx, &gy, &gz);
 
-  float accX = ax / 16384.0;
-  float accY = ay / 16384.0;
+  float accX = ay / 16384.0;
+  float accY = -ax / 16384.0;
   float accZ = az / 16384.0;
 
   angleRoll = ROLL_SIGN *
@@ -386,15 +386,15 @@ void updateMPU(float dt) {
 
   mpu.getMotion6(&ax, &ay, &az, &gx, &gy, &gz);
 
-  float accX = ax / 16384.0;
-  float accY = ay / 16384.0;
+  float accX = ay / 16384.0;
+  float accY = -ax / 16384.0;
   float accZ = az / 16384.0;
 
   gyroRollRate = ROLL_SIGN *
-                 (gx - gyroRollOffset) / 131.0;
+                 (gy - gyroRollOffset) / 131.0;
 
   gyroPitchRate = PITCH_SIGN *
-                  (gy - gyroPitchOffset) / 131.0;
+                  (-gx - gyroPitchOffset) / 131.0;
 
   float accRoll = ROLL_SIGN *
                   atan2(accY, accZ) * 180.0 / PI;
